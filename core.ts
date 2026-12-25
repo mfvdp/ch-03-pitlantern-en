@@ -148,10 +148,11 @@ namespace Night {
     let ambienceMs = 0
     let aDownMs = 0
     let bDownMs = 0
-    // 12 rooms with 300 tiles each; shared buffers of 16-bit numbers save memory because they avoid thousands
-    // of single numbers.
+    // 12 rooms with 300 tiles each; shared buffers save memory because they avoid thousands of single numbers.
+    // queue holds tile numbers up to 3599 (two bytes each). A distance is never above 13, because nobody hears farther
+    // than 12 tiles, so one byte is enough.
     let queue = control.createBuffer(7200)
-    let distances = control.createBuffer(7200)
+    let distances = control.createBuffer(3600)
     let pathDistances = control.createBuffer(600)
     let pathQueue = control.createBuffer(600)
     let pathPitTile = -1
@@ -283,20 +284,20 @@ namespace Night {
         distances.fill(0)
         let root=9+7*20,read=0,write=1
         queue.setNumber(NumberFormat.UInt16LE,0,root)
-        distances.setNumber(NumberFormat.UInt16LE,root*2,1)
+        distances.setUint8(root,1)
         while(read<write) {
             let id=queue.getNumber(NumberFormat.UInt16LE,read++*2)
             for(let d=0;d<4;d++) {
                 let n=neighbor(id,d)
-                if(n>=0 && distances.getNumber(NumberFormat.UInt16LE,n*2)==0) {
-                    distances.setNumber(NumberFormat.UInt16LE,n*2,1)
+                if(n>=0 && distances.getUint8(n)==0) {
+                    distances.setUint8(n,1)
                     queue.setNumber(NumberFormat.UInt16LE,write++*2,n)
                 }
             }
         }
         for(let r=0;r<12;r++)for(let t=0;t<300;t++) {
             if(rooms[r].tiles.getUint8(t)!=1
-                && distances.getNumber(NumberFormat.UInt16LE,(r*300+t)*2)==0)
+                && distances.getUint8(r*300+t)==0)
                 return false
         }
         let fuseRooms=control.createBuffer(12),fuses=0,batteries=0
@@ -402,16 +403,16 @@ namespace Night {
         let end = otherRoom*300+Math.floor(oy/8)*20+Math.floor(ox/8)
         distances.fill(0)
         let read=0,write=1; queue.setNumber(NumberFormat.UInt16LE,0,start)
-        distances.setNumber(NumberFormat.UInt16LE,start*2,1)
+        distances.setUint8(start,1)
         while (read<write) {
             let id=queue.getNumber(NumberFormat.UInt16LE,read++*2),
-                value=distances.getNumber(NumberFormat.UInt16LE,id*2)
+                value=distances.getUint8(id)
             if (id==end) return value-1
             if (value>limit) continue
             for (let d=0;d<4;d++) {
                 let next=neighbor(id,d)
-                if (next>=0 && distances.getNumber(NumberFormat.UInt16LE,next*2)==0) {
-                    distances.setNumber(NumberFormat.UInt16LE,next*2,value+1)
+                if (next>=0 && distances.getUint8(next)==0) {
+                    distances.setUint8(next,value+1)
                     queue.setNumber(NumberFormat.UInt16LE,write++*2,next)
                 }
             }

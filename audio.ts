@@ -37,6 +37,50 @@ namespace NightAudio {
     let stepMetalRun: Buffer
     let harmonyLow: Buffer
     let harmonyHigh: Buffer
+    // Sounds that the mixer has got and that may still be playing, with the time (control.millis()) when each
+    // one is over.
+    let live: Buffer[] = []
+    let liveEnds: number[] = []
+    // Number of the memory clean-up at which the emergency brake was last used.
+    let lastBrakeRun = 0
+
+    // Stops the whole mixer. Only the emergency brake in send may do that (and the simulator): right afterwards the
+    // mixer has nothing to play and gives the sound output an empty block. Then the sound output can stand still until
+    // the next restart, every further sound stays in the memory, and when that is full the game crashes.
+    //% shim=music::stopPlaying
+    function mixerStop(): void { }
+
+    // Memory report of the console: number of clean-ups (byte 0), size (byte 8) and free bytes (byte 12) of the memory.
+    // In the simulator there is no report (null).
+    //% shim=pxt::getGCStats
+    function memoryReport(): Buffer { return null }
+
+    // Forgets the sounds that are over, so that their memory is free again.
+    function forgetOld(now: number) {
+        for (let i = live.length - 1; i >= 0; i--) if (liveEnds[i] <= now) {
+            live.removeAt(i)
+            liveEnds.removeAt(i)
+        }
+    }
+    // Gives a sound to the mixer. The mixer reads it while it plays, and stop() writes into it: a sound that is needed
+    // again must be sent as a copy (slice). Emergency brake: when less than 1/8 of the memory is free, all old sounds
+    // are thrown away (at most once per clean-up of the memory).
+    function send(sound: Buffer) {
+        let now = control.millis()
+        forgetOld(now)
+        let report = memoryReport()
+        if (report && report.getNumber(NumberFormat.UInt32LE, 12) * 8
+            < report.getNumber(NumberFormat.UInt32LE, 8)) {
+            let run = report.getNumber(NumberFormat.UInt32LE, 0)
+            if (run != lastBrakeRun) { lastBrakeRun = run; mixerStop() }
+        }
+        let end = now + 50
+        for (let offset = 0; offset < sound.length; offset += 12)
+            end += sound.getNumber(NumberFormat.UInt16LE, offset + 4)
+        live.push(sound)
+        liveEnds.push(end)
+        music.playInstructions(0, sound)
+    }
 
     function segment(buffer: Buffer, offset: number, wave: number, durationMs: number,
         fromHz: number, toHz: number, fromVolume: number, toVolume: number) {
@@ -224,14 +268,14 @@ namespace NightAudio {
         if (nowMs >= nextAtmosphereMs) {
             let kind = Night.rooms[Night.room].kind
             let index = (kind + atmosphereIndex++) % atmospheres.length
-            music.playInstructions(0, atmospheres[index])
+            send(atmospheres[index].slice(0))
             nextAtmosphereMs = nowMs + 7200 + (kind % 3) * 900
         }
         // Brummi hums his motif when he is near; faster while he follows the player.
         if (Night.beepDistance <= 12 && Night.brummi.state != Night.Bot.Dock
             && nowMs >= nextHumMs) {
             let eager = Night.brummi.state == Night.Bot.Follow
-            music.playInstructions(0, hum[eager ? 1 : 0])
+            send(hum[eager ? 1 : 0].slice(0))
             nextHumMs = nowMs + (eager ? 2100 : 4200)
         }
     }
@@ -294,8 +338,19 @@ namespace NightAudio {
         // The music is built part by part while the intro runs.
     }
 
+    // Makes every playing sound silent without stopping the mixer: wave 0 is silence, and with a length of 1 ms the
+    // other steps are over at once. The simulator plays a copy of the sound; there (no memory report) the
+    // mixer is stopped.
     function stop() {
-        music.stopAllSounds()
+        if (!memoryReport()) mixerStop()
+        while (live.length > 0) {
+            let sound = live.pop()
+            liveEnds.pop()
+            for (let offset = 0; offset < sound.length; offset += 12) {
+                sound.setUint8(offset, 0)
+                sound.setNumber(NumberFormat.UInt16LE, offset + 4, 1)
+            }
+        }
         busyUntilMs = 0; priority = 0
     }
     function play(id: number, newPriority: number, nowMs: number) {
@@ -309,14 +364,15 @@ namespace NightAudio {
             if(surface==3) buffer=id==11 ? stepWaterRun : stepWater
             if(surface==2) buffer=id==11 ? stepMetalRun : stepMetal
         }
-        music.playInstructions(0, buffer)
+        send(buffer.slice(0))
         if(id==24) {
-            music.playInstructions(0,harmonyLow)
-            music.playInstructions(0,harmonyHigh)
+            send(harmonyLow.slice(0))
+            send(harmonyHigh.slice(0))
         }
         busyUntilMs = nowMs + ((id==11 || id==20) ? 190 : lengthsMs[id]); priority = newPriority
     }
     export function update(nowMs: number) {
+        forgetOld(control.millis())
         let lastAgeMs = previousAgeMs
         let modeChanged = previousMode != Night.mode || Night.ageMs < lastAgeMs
         previousMode = Night.mode; previousAgeMs = Night.ageMs
@@ -342,8 +398,9 @@ namespace NightAudio {
                 let cue=songCue++
                 if(Night.ageMs-songTimesMs[cue]<150) {
                     if(preparedPart!=cue) compose(cue)
-                    // The mixer keeps each buffer while it plays; song may already move on to the next part.
-                    for(let voice=0;voice<5;voice++) music.playInstructions(0,song[voice])
+                    // The mixer keeps each buffer while it plays; score moves on to the next section, so no
+                    // copy is needed.
+                    for(let voice=0;voice<5;voice++) send(song[voice])
                     song=[]; preparedPart=-1
                 }
             }
