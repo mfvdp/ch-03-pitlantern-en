@@ -398,7 +398,7 @@ namespace NightAudio {
                 let cue=songCue++
                 if(Night.ageMs-songTimesMs[cue]<150) {
                     if(preparedPart!=cue) compose(cue)
-                    // The mixer keeps each buffer while it plays; score moves on to the next section, so no
+                    // The mixer keeps each buffer while it plays; song moves on to the next section, so no
                     // copy is needed.
                     for(let voice=0;voice<5;voice++) send(song[voice])
                     song=[]; preparedPart=-1
